@@ -8,7 +8,7 @@
 #   IPTVAUTH_BASE=http://别的地址/upd   覆盖更新源（默认 GitHub raw）
 #   IPTVAUTH_VER=1.4.51                 不读远端 VERSION，直接装指定版本
 #
-# 流程：没 python3（或缺 urllib/ssl）就先装 → 按本机包管理器取 apk / ipk → 装包
+# 流程：没 python3（或缺 urllib/ssl）就先装 → 没 rtp2httpd 就补装 → 按本机包管理器取 apk / ipk → 装包
 #       → enable + restart 常驻服务 → 打印后台地址。
 # GitHub raw 直连不通时，自动依次换 gh-proxy、jsdelivr 镜像。
 
@@ -97,6 +97,55 @@ else
     say "!! python3 自动安装没成功：可能是软件源不通或空间不够"
     say "!! 手动装：apk add python3  或  opkg install python3-light python3-urllib python3-ssl"
     say "!! 插件照样会装上，但常驻服务起不来，补装 python3 后 /etc/init.d/iptvauth restart 即可"
+  fi
+fi
+
+# ---------- 1.5 rtp2httpd ----------
+rtp_ok() {
+  if command -v apk >/dev/null 2>&1; then
+    apk info -e rtp2httpd >/dev/null 2>&1
+  else
+    opkg list-installed 2>/dev/null | grep -q '^rtp2httpd '
+  fi
+}
+
+install_rtp2httpd() {
+  # 上游脚本是交互式（选镜像 / 选版本），这里下载后把 /dev/tty 读入改成 stdin 并自动应答，
+  # 走最新稳定版、gh-proxy.com 镜像（GitHub 官方直连在国内常下不动 release 包）；
+  # 应答：2=gh-proxy.com 镜像，回车=最新版本，回车=已安装时确认继续。
+  if ! command -v jsonfilter >/dev/null 2>&1; then
+    say "补装 jsonfilter …"
+    if command -v apk >/dev/null 2>&1; then
+      apk add jsonfilter >/dev/null 2>&1 || apk add jshn >/dev/null 2>&1
+    else
+      opkg install jsonfilter >/dev/null 2>&1 || opkg install jshn >/dev/null 2>&1
+    fi
+  fi
+  local T=/tmp/rtp2httpd-up.sh
+  local R="https://raw.githubusercontent.com/stackia/rtp2httpd/main/scripts/install-openwrt.sh"
+  local OK=""
+  for _u in "$R" "https://gh-proxy.com/$R" \
+            "https://cdn.jsdelivr.net/gh/stackia/rtp2httpd@main/scripts/install-openwrt.sh"; do
+    if uclient-fetch -q -O "$T" "$_u" 2>/dev/null && [ -s "$T" ]; then OK="$_u"; break; fi
+  done
+  [ -n "$OK" ] || { say "!! rtp2httpd 安装脚本下载失败（三个地址都没取到）"; return 1; }
+  sed 's#< /dev/tty#< /dev/stdin#g' "$T" > "$T.patched" && mv "$T.patched" "$T"
+  local rc
+  printf '2\n\n\n' | sh "$T" --lang zh
+  rc=$?
+  rm -f "$T"
+  return $rc
+}
+
+if rtp_ok; then
+  say "rtp2httpd 已就绪"
+else
+  say "没检测到 rtp2httpd，开始联网安装（主程序 + LuCI 面板）…"
+  if install_rtp2httpd; then
+    say "rtp2httpd 安装完成"
+  else
+    say "!! rtp2httpd 自动安装没成功：组播转单播会用不到它，单播不受影响；"
+    say "!! 也可手动跑上游命令：uclient-fetch -q -O - https://raw.githubusercontent.com/stackia/rtp2httpd/main/scripts/install-openwrt.sh | sh"
   fi
 fi
 
